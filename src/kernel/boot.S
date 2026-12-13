@@ -1,4 +1,4 @@
-/* KestrelOS 0.1.0 — Multiboot2 header and 32-to-64-bit bootstrap */
+/* KestrelOS 0.2.0 — Multiboot2 header and 32-to-64-bit bootstrap */
 
 .section .multiboot, "a"
 .align 8

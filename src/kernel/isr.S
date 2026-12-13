@@ -1,4 +1,4 @@
-/* KestrelOS 0.1.0 — 64-bit interrupt stubs */
+/* KestrelOS 0.2.0 — 64-bit interrupt stubs */
 
 .section .text
 .code64

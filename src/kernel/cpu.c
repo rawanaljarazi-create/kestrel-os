@@ -1,4 +1,5 @@
 #include "kestrel.h"
+void gfx_panic_screen(const char *title, const char *msg);
 
 struct gdt_ptr {
     uint16_t limit;
@@ -198,13 +199,7 @@ void panic(const char *fmt, ...)
     kvprintf(fmt, ap);
     va_end(ap);
     kprintf("\n");
-    if (fb_ready()) {
-        fb_panic_fill(0x00180C0Cu);
-        fb_text(24, 32, "KERNEL PANIC", 0x00E8A0A0u, TRANSPARENT);
-        /* Message is already on serial; keep the screen clean and halt. */
-        fb_text(24, 56, "System halted. See the serial log for details.", COL_TEXT_DIM, TRANSPARENT);
-        fb_blit();
-    }
+    gfx_panic_screen("KERNEL PANIC", "System halted. See the COM1 serial log for details.");
     for (;;) cpu_hlt();
 }
 
@@ -220,28 +215,7 @@ void isr_dispatch(regs_t *r)
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
         kprintf("0x%lx rax=0x%lx rsp=0x%lx\n",
                 (unsigned long)cr2, (unsigned long)r->rax, (unsigned long)r->rsp);
-        if (fb_ready()) {
-            char line[96];
-            fb_panic_fill(0x00180C0Cu);
-            fb_text(24, 28, "KERNEL PANIC", 0x00E8A0A0u, TRANSPARENT);
-            const char *name = r->int_no < 32 ? excep_name[r->int_no] : "Unknown";
-            fb_text(24, 56, name, COL_TEXT, TRANSPARENT);
-            /* RIP */
-            strcpy(line, "RIP  0x");
-            utoa_hex(r->rip, line + strlen(line), 32, 16, 0);
-            fb_text(24, 80, line, COL_TEXT_DIM, TRANSPARENT);
-            strcpy(line, "ERR  0x");
-            utoa_hex(r->err, line + strlen(line), 32, 4, 0);
-            fb_text(24, 100, line, COL_TEXT_DIM, TRANSPARENT);
-            strcpy(line, "CR2  0x");
-            utoa_hex(cr2, line + strlen(line), 32, 16, 0);
-            fb_text(24, 120, line, COL_TEXT_DIM, TRANSPARENT);
-            strcpy(line, "RSP  0x");
-            utoa_hex(r->rsp, line + strlen(line), 32, 16, 0);
-            fb_text(24, 140, line, COL_TEXT_DIM, TRANSPARENT);
-            fb_text(24, 180, "System halted.", COL_TEXT_MUTED, TRANSPARENT);
-            fb_blit();
-        }
+        gfx_panic_screen("KERNEL PANIC", excep_name[r->int_no]);
         cpu_cli();
         for (;;) cpu_hlt();
     }
@@ -250,13 +224,11 @@ void isr_dispatch(regs_t *r)
     switch (irq) {
     case 0:
         ticks++;
-        gui_tick();
+        sched_tick();
         break;
     case 1:
-        kbd_irq();
-        break;
     case 12:
-        mouse_irq();
+        ps2_irq();
         break;
     default:
         break;
