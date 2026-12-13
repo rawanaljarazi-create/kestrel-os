@@ -1,4 +1,4 @@
-/* KestrelOS 0.2.0 — 64-bit interrupt stubs */
+/* KestrelOS 0.3.0 — 64-bit interrupt stubs */
 
 .section .text
 .code64
@@ -66,6 +66,12 @@ ISR_NOERR 44
 ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
+
+.global isr_other
+isr_other:
+    pushq $0
+    pushq $255
+    jmp isr_common
 
 .global isr_common
 isr_common:

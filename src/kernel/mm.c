@@ -44,6 +44,43 @@ struct mb2_tag_fb {
 } __attribute__((packed));
 
 static fb_info_t fb;
+static bootinfo_t bi;
+const bootinfo_t *boot_info(void) { return &bi; }
+
+/* ---- MMIO mapping: walk the boot page tables and add 2 MiB identity pages on demand ---- */
+extern uint64_t boot_pml4[512];
+static uint64_t pt_pool[24][512] __attribute__((aligned(4096)));
+static int pt_used;
+static uint64_t *pt_new(void) { if (pt_used >= 24) return 0; uint64_t *p = pt_pool[pt_used++]; memset(p, 0, 4096); return p; }
+int mm_map_mmio(uint64_t phys, size_t size)
+{
+    if (!size) return 0;
+    uint64_t start = phys & ~0x1FFFFFull, end = (phys + size + 0x1FFFFFull) & ~0x1FFFFFull;
+    if (end > (1ull << 46)) return -1;
+    int added = 0;
+    for (uint64_t a = start; a < end; a += 0x200000ull) {
+        int i4 = (int)((a >> 39) & 511), i3 = (int)((a >> 30) & 511), i2 = (int)((a >> 21) & 511);
+        if (!(boot_pml4[i4] & 1)) { uint64_t *p = pt_new(); if (!p) return -1; boot_pml4[i4] = (uint64_t)(uintptr_t)p | 3; }
+        uint64_t *pdpt = (uint64_t *)(uintptr_t)(boot_pml4[i4] & ~0xFFFull);
+        if (pdpt[i3] & 0x80) continue;
+        if (!(pdpt[i3] & 1)) { uint64_t *p = pt_new(); if (!p) return -1; pdpt[i3] = (uint64_t)(uintptr_t)p | 3; }
+        uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[i3] & ~0xFFFull);
+        if (pd[i2] & 1) continue;                         /* already identity-mapped */
+        pd[i2] = a | 0x83 | 0x18;                         /* P|RW|PS + PCD|PWT (uncached MMIO) */
+        __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
+        added++;
+    }
+    if (added) kprintf("[mm] mapped MMIO 0x%lx..0x%lx (%d new 2MiB pages)\n", (unsigned long)phys, (unsigned long)(phys + size), added);
+    return 0;
+}
+void *kmalloc_aligned(size_t n, size_t align)
+{
+    uint8_t *p = kmalloc(n + align);
+    if (!p) return 0;
+    p = (uint8_t *)(((uintptr_t)p + align - 1) & ~(uintptr_t)(align - 1));
+    memset(p, 0, n);
+    return p;
+}
 static mmap_entry_t mmap[MMAP_MAX];
 static uint32_t mmap_n;
 static uint64_t usable_total;
@@ -74,6 +111,7 @@ static void *align_up_ptr(void *p, size_t a)
 void mm_init(uint64_t magic, uint64_t mb2)
 {
     memset(&fb, 0, sizeof(fb));
+    memset(&bi, 0, sizeof(bi));
     mmap_n = 0;
     usable_total = 0;
     free_list = 0;
@@ -95,7 +133,19 @@ void mm_init(uint64_t magic, uint64_t mb2)
         if (tag->type == MB2_TAG_END) break;
         if (tag->size < 8) break;
 
-        if (tag->type == MB2_TAG_MMAP) {
+        if (tag->type == 2) {
+            kstrlcpy(bi.loader, (const char *)(p + 8), sizeof(bi.loader));
+        } else if (tag->type == 11 || tag->type == 12) {
+            bi.uefi = 1;
+            bi.efi_systab = tag->type == 12 ? *(uint64_t *)(p + 8) : *(uint32_t *)(p + 8);
+        } else if (tag->type == 17 || tag->type == 19 || tag->type == 20) {
+            bi.uefi = 1;
+        } else if (tag->type == 14 || tag->type == 15) {
+            if (!bi.have_rsdp || tag->type == 15) {
+                uint32_t n = tag->size - 8; if (n > sizeof(bi.rsdp)) n = sizeof(bi.rsdp);
+                memcpy(bi.rsdp, p + 8, n); bi.have_rsdp = 1; bi.rsdp_rev = tag->type == 15 ? 2 : 1;
+            }
+        } else if (tag->type == MB2_TAG_MMAP) {
             struct mb2_tag_mmap *m = (struct mb2_tag_mmap *)tag;
             uint8_t *e = (uint8_t *)m->entries;
             uint8_t *mend = p + tag->size;
@@ -124,7 +174,7 @@ void mm_init(uint64_t magic, uint64_t mb2)
                 fb.blue_shift = f->blue_pos;
                 fb.blue_size = f->blue_size;
                 fb.valid = 1;
-            } else if (f->bpp == 32) {
+            } else if (f->bpp == 32 && f->fb_type != 2) {
                 /* Assume XRGB 8:8:8 */
                 fb.red_shift = 16; fb.red_size = 8;
                 fb.green_shift = 8; fb.green_size = 8;
@@ -145,23 +195,19 @@ void mm_init(uint64_t magic, uint64_t mb2)
     /* Heap: start after the kernel image, inside the largest usable region
        that contains _kernel_end. */
     uintptr_t kend = ((uintptr_t)_kernel_end + 0xFFF) & ~((uintptr_t)0xFFF);
-    uint64_t best_end = 0;
+    uint64_t best_start = 0, best_end = 0;
     for (uint32_t i = 0; i < mmap_n; i++) {
         if (mmap[i].type != 1) continue;
-        uint64_t a = mmap[i].base;
-        uint64_t b = mmap[i].base + mmap[i].length;
-        if (kend >= a && kend < b) {
-            best_end = b;
-            break;
-        }
+        uint64_t a = mmap[i].base, b = mmap[i].base + mmap[i].length;
+        if (a < 0x100000) a = 0x100000;
+        if (b > 0xC0000000ull) b = 0xC0000000ull;
+        if (a < kend && b > kend) a = kend;            /* region holds the kernel: start after it */
+        else if (a < kend && b <= kend) continue;
+        a = (a + 0xFFF) & ~0xFFFull;
+        if (b > a && b - a > best_end - best_start) { best_start = a; best_end = b; }
     }
-    if (best_end < kend + 0x200000) {
-        /* Fallback: 16 MiB after the kernel, still identity-mapped. */
-        best_end = kend + 16ull * 1024 * 1024;
-    }
-    /* Cap the heap so we stay inside the 4 GiB identity map, and leave a
-       little headroom below 4 GiB. */
-    if (best_end > 0xC0000000ull) best_end = 0xC0000000ull;
+    if (best_end - best_start < 0x200000) { best_start = kend; best_end = kend + 16ull * 1024 * 1024; }
+    kend = (uintptr_t)best_start;
 
     heap_base  = (uint8_t *)kend;
     heap_bump  = heap_base;

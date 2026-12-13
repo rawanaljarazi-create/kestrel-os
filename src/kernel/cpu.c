@@ -22,6 +22,7 @@ struct idt_ptr {
 } __attribute__((packed));
 
 extern uint64_t isr_stub_table[48];
+extern void isr_other(void);
 
 static uint64_t gdt[3];
 static struct idt_entry idt[256];
@@ -77,12 +78,14 @@ void idt_init(void)
     memset(idt, 0, sizeof(idt));
     for (int i = 0; i < 48; i++)
         idt_set(i, isr_stub_table[i]);
+    for (int i = 48; i < 256; i++) idt_set(i, (uint64_t)(uintptr_t)isr_other); /* stray APIC/MSI/spurious vectors */
     struct idt_ptr ip = { .limit = sizeof(idt) - 1, .base = (uint64_t)(uintptr_t)idt };
     __asm__ volatile("lidt %0" :: "m"(ip));
 }
 
 void pic_init(void)
 {
+    outb(0x21, 0xFF); outb(0xA1, 0xFF);  /* UEFI may leave the 8259 in any state: mask, then remap */
     outb(0x20, 0x11);
     outb(0xA0, 0x11);
     outb(0x21, 0x20); /* master offset 32 */
@@ -220,7 +223,13 @@ void isr_dispatch(regs_t *r)
         for (;;) cpu_hlt();
     }
 
+    if (r->int_no >= 48) { if (r->int_no != 255) lapic_eoi(); return; }
     uint8_t irq = (uint8_t)(r->int_no - 32);
+    if (irq == 7 || irq == 15) {           /* spurious 8259 IRQs: check the in-service register */
+        uint16_t port = irq == 7 ? 0x20 : 0xA0;
+        outb(port, 0x0B);
+        if (!(inb(port) & 0x80)) { if (irq == 15) outb(0x20, 0x20); return; }
+    }
     switch (irq) {
     case 0:
         ticks++;
