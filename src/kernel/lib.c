@@ -9,10 +9,9 @@ void *memset(void *s, int c, size_t n)
 
 void *memcpy(void *dst, const void *src, size_t n)
 {
-    uint8_t *d = dst;
-    const uint8_t *s = src;
-    while (n--) *d++ = *s++;
-    return dst;
+    void *r = dst;
+    __asm__ volatile("rep movsb" : "+D"(dst), "+S"(src), "+c"(n) :: "memory");
+    return r;
 }
 
 void *memmove(void *dst, const void *src, size_t n)
@@ -143,3 +142,12 @@ int atoi_range(const char *s, const char **end)
     if (end) *end = s;
     return sign * v;
 }
+
+void kstrlcpy(char *d, const char *s, size_t n) { size_t i = 0; if (!n) return; for (; s[i] && i + 1 < n; i++) d[i] = s[i]; d[i] = 0; }
+void kstrcat(char *d, const char *s, size_t n) { size_t l = strlen(d); if (l < n) kstrlcpy(d + l, s, n - l); }
+void kcatu(char *d, uint64_t v, size_t n) { char b[24]; utoa_dec(v, b, 24); kstrcat(d, b, n); }
+void memcpy32(uint32_t *d, const uint32_t *s, size_t n)
+{
+    __asm__ volatile("rep movsl" : "+D"(d), "+S"(s), "+c"(n) :: "memory");
+}
+
