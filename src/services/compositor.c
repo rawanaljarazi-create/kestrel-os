@@ -5,7 +5,15 @@
 #define TITLE_H 36
 static uint32_t *front, *back, *wall;
 static int SW, SH, pitchpx, port, appmgr_p, notifyd_p, sysmond_p;
-static int mx = 512, my = 384, mbtn;
+static int mx = 512, my = 384, mbtn, conv;
+static uint32_t rs_, gs_, bs_;
+static hw_snapshot_t hwsnap;
+const hw_snapshot_t *comp_hw(void)
+{
+    ipc_msg_t q = { .type = MSG_SYSMON_HW }, r;
+    if (ipc_call(sysmond_p, &q, &r) == 0 && r.grant && r.grant_len == sizeof(hwsnap)) memcpy(&hwsnap, r.grant, sizeof(hwsnap));
+    return &hwsnap;
+}
 static sysmon_snapshot_t snap;
 static int8_t sintab[256];
 
@@ -269,13 +277,17 @@ static void draw_toasts(void)
 static void render(void)
 {
     memcpy32(back, wall, (size_t)SW * SH);
-    g_text(F_CAPTION, 18, SH - 24, "KestrelOS 0.2.0 \x84 microkernel", 0xFFFFFFu, 46);
+    g_text(F_CAPTION, 18, SH - 24, "KestrelOS " KESTREL_VERSION " \x84 microkernel", 0xFFFFFFu, 46);
     for (int i = 0; i < nz; i++) draw_window(z[i]);
     draw_dock();
     draw_toasts();
     draw_topbar();
     g_cursor(mx, my);
-    for (int y = 0; y < SH; y++) memcpy32(front + y * pitchpx, back + y * SW, (size_t)SW);
+    if (!conv) for (int y = 0; y < SH; y++) memcpy32(front + y * pitchpx, back + y * SW, (size_t)SW);
+    else for (int y = 0; y < SH; y++) {      /* framebuffer is not XRGB8888 (e.g. RGBX/BGR): repack */
+        uint32_t *d = front + y * pitchpx, *s = back + y * SW;
+        for (int x = 0; x < SW; x++) { uint32_t v = s[x]; d[x] = (((v >> 16) & 255) << rs_) | (((v >> 8) & 255) << gs_) | ((v & 255) << bs_); }
+    }
 }
 
 static void on_click(void)
@@ -311,19 +323,22 @@ void compositor_main(void *arg)
     if (!front) panic("compositor: framebuffer capability missing");
     const fb_info_t *fi = fb_hw_info();
     SW = (int)fi->width; SH = (int)fi->height; pitchpx = (int)(fi->pitch / 4);
+    mx = SW / 2; my = SH / 2;
+    rs_ = fi->red_shift; gs_ = fi->green_shift; bs_ = fi->blue_shift;
+    conv = !(rs_ == 16 && gs_ == 8 && bs_ == 0);
     back = sys_alloc((size_t)SW * SH * 4); wall = sys_alloc((size_t)SW * SH * 4);
     for (int i = 0; i < 256; i++) { int d = i * 360 / 256, s = 1; if (d >= 180) { d -= 180; s = -1; } sintab[i] = (int8_t)(s * 127 * 4 * d * (180 - d) / (40500 - d * (180 - d))); }
     port = ipc_port_create("compositor", CAP_COMPOSE);
     make_wallpaper();
     gfx_bind(back, SW, SH);
-    kprintf("[compositor] online: %dx%d Liquid Glass, double-buffered, AA fonts (%d atlases)\n", SW, SH, F_COUNT);
+    kprintf("[compositor] online: %dx%d (pitch %d px, %s) Liquid Glass, double-buffered, AA fonts (%d atlases)\n", SW, SH, pitchpx, conv ? "repacked" : "XRGB8888", F_COUNT);
     appmgr_p = ipc_lookup_wait("appmgr"); notifyd_p = ipc_lookup_wait("notifyd"); sysmond_p = ipc_lookup_wait("sysmond");
     uint64_t last = pit_ticks(), last_snap = 0, frames = 0, flog = 500;
     for (;;) {
         ipc_msg_t m;
         while (ipc_poll(port, &m) == 1) {
             if (m.type == MSG_MOUSE) {
-                mx += (int)m.a; my += (int)m.b;
+                if (m.d & 1) { mx = (int)m.a; my = (int)m.b; } else { mx += (int)m.a; my += (int)m.b; }
                 mx = mx < 0 ? 0 : mx >= SW ? SW - 1 : mx; my = my < 0 ? 0 : my >= SH ? SH - 1 : my;
                 int b = (int)m.c;
                 if ((b & 1) && !(mbtn & 1)) on_click();
@@ -336,7 +351,17 @@ void compositor_main(void *arg)
                 else if (focus >= 0) app_key(focus, ch, (int)m.b);
             } else if (m.type == MSG_WIN_OPEN) {
                 int a = (int)m.a; win_t *w = &win[a];
-                if (!w->open) { w->open = 1; w->x = app_desc[a].x; w->y = app_desc[a].y; w->w = app_desc[a].w; w->h = app_desc[a].h; w->t = 0; w->mode = 0; app_open(a); }
+                if (!w->open) {
+                    w->open = 1; w->w = app_desc[a].w; w->h = app_desc[a].h; w->t = 0; w->mode = 0;
+                    /* layout was designed for 1024x768: scale the anchor, then clamp inside the work area */
+                    int availh = SH - TOP_H - 96;
+                    if (w->w > SW - 16) w->w = SW - 16;
+                    if (w->h > availh) w->h = availh;
+                    w->x = app_desc[a].x * SW / 1024; w->y = TOP_H + (app_desc[a].y - TOP_H) * (SH - TOP_H) / (768 - TOP_H);
+                    if (w->x + w->w > SW - 8) w->x = SW - 8 - w->w; if (w->x < 8) w->x = 8;
+                    if (w->y + w->h > SH - 96) w->y = SH - 96 - w->h; if (w->y < TOP_H + 6) w->y = TOP_H + 6;
+                    app_open(a);
+                }
                 if (w->minimized) { w->minimized = 0; w->mode = 1; }
                 w->target = 256; raise(a);
             } else if (m.type == MSG_TOAST_SHOW) {

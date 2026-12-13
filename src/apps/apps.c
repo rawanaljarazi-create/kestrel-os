@@ -2,11 +2,11 @@
 #include "apps.h"
 
 const app_desc_t app_desc[APP_COUNT] = {
-    { "Terminal", 36, 64, 560, 372, 0xE8A86Au },
-    { "Kernel & IPC Monitor", 486, 150, 512, 452, 0x8CCFE6u },
+    { "Terminal", 36, 56, 600, 400, 0xE8A86Au },
+    { "Kernel & IPC Monitor", 486, 140, 512, 484, 0x8CCFE6u },
     { "Notes", 120, 120, 420, 340, 0x86DDB0u },
-    { "Calculator", 640, 110, 292, 420, 0xE58A7Au },
-    { "About KestrelOS", 300, 160, 424, 340, 0xC9CEDBu },
+    { "Calculator", 640, 96, 292, 452, 0xE58A7Au },  /* 0.3.0: +32px so the 0 . = row has 18px bottom padding */
+    { "About KestrelOS", 300, 150, 440, 372, 0xC9CEDBu },
 };
 const char *app_name(int a) { return a >= 0 && a < APP_COUNT ? app_desc[a].name : "?"; }
 static int port_of(const char *n) { return ipc_lookup(n); }
@@ -43,9 +43,50 @@ static void term_exec(char *cmd)
     const sysmon_snapshot_t *s = comp_snapshot();
     if (!strcmp(cmd, "help")) {
         tput(C_DIM, "help uname services|ps ipc caps notify <msg> dust apps");
-        tput(C_DIM, "open <app> mem uptime ls cat <file> echo clear reboot poweroff");
-    } else if (!strcmp(cmd, "uname")) tput(C_TEXT, "KestrelOS 0.2.0 Microkernel x86_64");
-    else if (!strcmp(cmd, "uname -a")) tput(C_TEXT, "KestrelOS kestrel 0.2.0-microkernel x86_64 multiboot2 1024x768x32");
+        tput(C_DIM, "hw pci usb acpi open <app> mem uptime ls cat <file>");
+        tput(C_DIM, "echo clear reboot poweroff");
+    } else if (!strcmp(cmd, "uname")) tput(C_TEXT, "KestrelOS " KESTREL_VERSION " Microkernel x86_64");
+    else if (!strcmp(cmd, "uname -a")) { const hw_snapshot_t *h = comp_hw(); ksnprintf(line, 128, "KestrelOS kestrel " KESTREL_VERSION "-microkernel x86_64 %s multiboot2 %ux%ux32", h->uefi ? "uefi" : "bios", h->fb.width, h->fb.height); tput(C_TEXT, line); }
+    else if (!strcmp(cmd, "hw") || !strcmp(cmd, "sysinfo")) {
+        const hw_snapshot_t *h = comp_hw();
+        ksnprintf(line, 128, "boot      %s (%s)", h->uefi ? "UEFI" : "legacy BIOS", h->loader); tput(C_AMBER, line);
+        ksnprintf(line, 128, "cpu       %s", h->cpu); tput(C_TEXT, line);
+        ksnprintf(line, 128, "memory    %lu MiB usable", (unsigned long)(h->ram >> 20)); tput(C_TEXT, line);
+        ksnprintf(line, 128, "display   %ux%ux32 pitch %u @0x%lx %s", h->fb.width, h->fb.height, h->fb.pitch, (unsigned long)h->fb.addr, h->fb.red_shift == 16 ? "XRGB" : "BGRX"); tput(C_TEXT, line);
+        ksnprintf(line, 128, "acpi      %s rev %d %s  %d cpu  S5 %s", h->acpi.ok ? "yes" : "no", h->acpi.rev, h->acpi.oem, h->acpi.ncpu, h->acpi.s5_ok ? "ok" : "-"); tput(C_TEXT, line);
+        ksnprintf(line, 128, "pci       %d devices", h->npci); tput(C_TEXT, line);
+        ksnprintf(line, 128, "usb       %s", h->xhci); tput(C_TEXT, line);
+        int nk = 0, nt = 0, nm = 0; for (int i = 0; i < h->nusb; i++) { nk += h->usb[i].kind == USB_KBD; nt += h->usb[i].kind == USB_TABLET; nm += h->usb[i].kind == USB_MOUSE; }
+        ksnprintf(line, 128, "input     usb kbd %d tablet %d mouse %d  ps/2 %s", nk, nt, nm, h->ps2 ? "yes" : "absent"); tput(C_MINT, line);
+    } else if (!strcmp(cmd, "pci")) {
+        const hw_snapshot_t *h = comp_hw();
+        tput(C_AMBER, "BDF      VEN:DEV    CLASS              VENDOR");
+        for (int i = 0; i < h->npci; i++) {
+            const pci_dev_t *d = &h->pci[i];
+            ksnprintf(line, 128, "%2x:%2x.%x  %4x:%4x  ", d->bus, d->dev, d->fn, d->vendor, d->device);
+            pad(line, pci_class_name(d->cls, d->sub, d->prog), 19); kstrcat(line, pci_vendor_name(d->vendor), 128);
+            tput(d->cls == 0x0C && d->sub == 3 ? C_MINT : C_TEXT, line);
+        }
+    } else if (!strcmp(cmd, "usb")) {
+        const hw_snapshot_t *h = comp_hw();
+        tput(C_ICE, h->xhci);
+        if (!h->nusb) tput(C_DIM, "no USB HID devices");
+        for (int i = 0; i < h->nusb; i++) {
+            const usb_dev_info_t *u = &h->usb[i];
+            ksnprintf(line, 128, "port %d slot %d  %4x:%4x  %s  %lu reports", u->port, u->slot, u->vid, u->pid,
+                u->kind == USB_KBD ? "HID keyboard" : u->kind == USB_TABLET ? "HID tablet (abs)" : "HID mouse", (unsigned long)u->reports);
+            tput(C_TEXT, line);
+        }
+    } else if (!strcmp(cmd, "acpi")) {
+        const hw_snapshot_t *h = comp_hw(); const acpi_info_t *x = &h->acpi;
+        if (!x->ok) tput(C_ROSE, "acpi: no RSDP (legacy power paths)");
+        else {
+            ksnprintf(line, 128, "RSDP rev %d OEM %s", x->rev, x->oem); tput(C_TEXT, line);
+            ksnprintf(line, 128, "tables %s", x->tables); tput(C_TEXT, line);
+            ksnprintf(line, 128, "PM1a_CNT 0x%x  SLP_TYPa %u  reset %s 0x%lx=0x%x", x->pm1a_cnt, x->slp_typa, x->reset_ok ? "yes" : "no", (unsigned long)x->reset_addr, x->reset_val); tput(C_TEXT, line);
+            ksnprintf(line, 128, "LAPIC 0x%lx  IOAPIC 0x%lx  %d cpu", (unsigned long)x->lapic, (unsigned long)x->ioapic, x->ncpu); tput(C_TEXT, line);
+        }
+    }
     else if (!strcmp(cmd, "services") || !strcmp(cmd, "ps")) {
         comp_refresh_snapshot();
         tput(C_AMBER, "PID NAME        STATE     SENT   RECV   CAPS");
@@ -139,7 +180,7 @@ static void calc_key(int k)
 
 void app_open(int a)
 {
-    if (a == APP_TERMINAL && tn == 0) { tput(C_AMBER, "KestrelOS 0.2.0 Microkernel \x84 Terminal"); tput(C_DIM, "type 'help' \x84 every command below is an IPC round-trip"); }
+    if (a == APP_TERMINAL && tn == 0) { tput(C_AMBER, "KestrelOS " KESTREL_VERSION " Microkernel \x84 Terminal"); tput(C_DIM, "type 'help' \x84 every command below is an IPC round-trip"); }
     if (a == APP_NOTES && !notes_loaded) {
         ipc_msg_t m = { .type = MSG_VFS_READ, .grant = notes, .grant_len = sizeof(notes) }, r; kstrlcpy(m.text, "notes.txt", IPC_TEXT);
         if (ipc_call(port_of("vfsd"), &m, &r) == 0 && r.a >= 0) nlen = (int)r.a; notes_loaded = 1;
@@ -281,12 +322,15 @@ void app_draw(int a, int x, int y, int w, int h, int focused)
         g_mask(&mask_logo_glow64, cx - 32, y + 16, C_AMBER, 120);
         g_mask_grad(&mask_logo64, cx - 32, y + 16, 0xF6D7B0u, C_AMBER, 255);
         g_text_center(F_LARGE, cx, y + 90, "KestrelOS", C_TEXT, 255);
-        g_text_center(F_UI, cx, y + 122, "Version 0.2.0 \x84 Microkernel Edition", C_DIM, 255);
+        g_text_center(F_UI, cx, y + 122, "Version " KESTREL_VERSION " \x84 Modern Hardware Edition", C_DIM, 255);
         g_fill(x + 40, y + 150, w - 80, 1, 0xFFFFFFu, 24);
         char up[48] = ""; kcatu(up, s->uptime_ms / 1000, 48); kstrcat(up, " s \x84 ", 48); kcatu(up, s->ipc_total, 48); kstrcat(up, " IPC messages", 48);
         char mem[48] = ""; kcatu(mem, s->ram_total >> 20, 48); kstrcat(mem, " MiB RAM \x84 heap ", 48); kcatu(mem, s->heap_used >> 10, 48); kstrcat(mem, " KiB", 48);
-        const char *k[5] = { "Kernel", "IPC", "Services", "Uptime", "Memory" };
-        const char *v[5] = { "Kestrel microkernel \x84 x86_64 \x84 Multiboot2", "typed ports \x84 capability-checked \x84 grants", "inputd \x84 compositor \x84 notifyd \x84 vfsd \x84 appmgr \x84 sysmond", up, mem };
-        for (int i = 0; i < 5; i++) { g_text_right(F_SMALL, x + 108, y + 164 + i * 22, k[i], C_MUTED, 255); g_text(F_SMALL, x + 120, y + 164 + i * 22, v[i], C_TEXT, 255); }
+        static hw_snapshot_t hcache; static int hc;
+        if (!hc) { hcache = *comp_hw(); hc = 1; }
+        char plat[64]; ksnprintf(plat, 64, "%s \x84 %ux%u \x84 %d PCI \x84 %d USB HID", hcache.uefi ? "UEFI" : "BIOS", hcache.fb.width, hcache.fb.height, hcache.npci, hcache.nusb);
+        const char *k[6] = { "Kernel", "IPC", "Services", "Platform", "Uptime", "Memory" };
+        const char *v[6] = { "Kestrel microkernel \x84 x86_64 \x84 Multiboot2", "typed ports \x84 capability-checked \x84 grants", "inputd \x84 usbd \x84 compositor \x84 notifyd \x84 vfsd \x84 \x85", plat, up, mem };
+        for (int i = 0; i < 6; i++) { g_text_right(F_SMALL, x + 108, y + 164 + i * 22, k[i], C_MUTED, 255); g_text(F_SMALL, x + 120, y + 164 + i * 22, v[i], C_TEXT, 255); }
     }
 }

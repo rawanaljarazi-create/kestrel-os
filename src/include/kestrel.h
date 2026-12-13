@@ -1,18 +1,29 @@
 #pragma once
-/* KestrelOS 0.2.0 - microkernel core API */
+/* KestrelOS 0.3.0 - microkernel core API */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdarg.h>
 
 #define KESTREL_NAME    "KestrelOS"
-#define KESTREL_VERSION "0.2.0"
-#define KESTREL_EDITION "Microkernel"
+#define KESTREL_VERSION "0.3.0"
+#define KESTREL_EDITION "Modern Hardware"
 #define PIT_HZ 100
 
 static inline void outb(uint16_t p, uint8_t v) { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p)); }
 static inline uint8_t inb(uint16_t p) { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0, %1" :: "a"(v), "Nd"(p)); }
+static inline uint16_t inw(uint16_t p) { uint16_t v; __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+static inline void outd(uint16_t p, uint32_t v) { __asm__ volatile("outl %0, %1" :: "a"(v), "Nd"(p)); }
+static inline uint32_t ind(uint16_t p) { uint32_t v; __asm__ volatile("inl %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+static inline uint64_t rdmsr(uint32_t m) { uint32_t lo, hi; __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(m)); return ((uint64_t)hi << 32) | lo; }
+static inline void wrmsr(uint32_t m, uint64_t v) { __asm__ volatile("wrmsr" :: "c"(m), "a"((uint32_t)v), "d"((uint32_t)(v >> 32))); }
+static inline uint32_t mmio_r32(uint64_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
+static inline void mmio_w32(uint64_t a, uint32_t v) { *(volatile uint32_t *)(uintptr_t)a = v; }
+static inline uint8_t mmio_r8(uint64_t a) { return *(volatile uint8_t *)(uintptr_t)a; }
+static inline void mmio_w8(uint64_t a, uint8_t v) { *(volatile uint8_t *)(uintptr_t)a = v; }
+static inline void mmio_w64(uint64_t a, uint64_t v) { mmio_w32(a, (uint32_t)v); mmio_w32(a + 4, (uint32_t)(v >> 32)); }
+static inline void mb(void) { __asm__ volatile("mfence" ::: "memory"); }
 static inline void cpu_hlt(void) { __asm__ volatile("hlt"); }
 static inline void cpu_cli(void) { __asm__ volatile("cli"); }
 static inline void cpu_sti(void) { __asm__ volatile("sti"); }
@@ -169,3 +180,66 @@ void kestrel_reboot(void);
 void kestrel_poweroff(void);
 void kmain(uint64_t magic, uint64_t mb2);
 extern uint8_t _kernel_end[];
+
+/* ---- 0.3.0: boot platform, MMIO mapping, PCI, ACPI, USB ---- */
+typedef struct {
+    int uefi;                 /* 1 if GRUB handed us an EFI system table tag */
+    char loader[32];
+    uint64_t efi_systab;
+    int have_rsdp, rsdp_rev;
+    uint8_t rsdp[40];
+} bootinfo_t;
+const bootinfo_t *boot_info(void);
+int  mm_map_mmio(uint64_t phys, size_t size);      /* identity-map MMIO (2 MiB pages, any phys addr) */
+void *kmalloc_aligned(size_t n, size_t align);     /* zeroed, never freed (DMA rings) */
+
+typedef struct {
+    uint8_t bus, dev, fn, cls, sub, prog, rev, irq;
+    uint16_t vendor, device;
+    uint64_t bar[6], barsz[6];
+} pci_dev_t;
+#define PCI_MAX 40
+void pci_init(void);
+int  pci_count(void);
+const pci_dev_t *pci_get(int i);
+uint32_t pci_read32(int b, int d, int f, int off);
+void pci_write32(int b, int d, int f, int off, uint32_t v);
+const char *pci_class_name(int cls, int sub, int prog);
+const char *pci_vendor_name(int v);
+
+typedef struct {
+    int ok, rev; char oem[8];
+    uint16_t pm1a_cnt, pm1b_cnt, smi_cmd; uint8_t acpi_enable, slp_typa, slp_typb; int s5_ok;
+    int reset_ok; uint8_t reset_space, reset_val; uint64_t reset_addr;
+    uint16_t boot_arch;
+    uint64_t lapic, ioapic; int ncpu, nioapic, x2apic;
+    char tables[80];
+} acpi_info_t;
+void acpi_init(void);
+const acpi_info_t *acpi_info(void);
+void apic_quiesce(void);
+void lapic_eoi(void);
+int  acpi_poweroff(void);
+int  acpi_reboot(void);
+
+enum { USB_NONE = 0, USB_KBD, USB_MOUSE, USB_TABLET, USB_OTHER };
+typedef struct { uint8_t valid, report_id, absolute, _r; uint16_t btn_off, btn_cnt, x_off, x_size, y_off, y_size, w_off, w_size; int32_t x_min, x_max, y_min, y_max; } hid_layout_t;
+typedef struct { uint8_t used, port, slot, speed, kind, iface; uint16_t vid, pid; uint64_t reports; } usb_dev_info_t;
+typedef struct { uint8_t dev, kind, len, _r; uint8_t data[28]; } usb_report_t;
+#define USB_MAX_HID 8
+void usbd_main(void *arg);
+int  sys_usb_drain(usb_report_t *out, int max);            /* CAP_INPUT_HW */
+const hid_layout_t *sys_hid_layout(int dev);               /* CAP_INPUT_HW */
+int  sys_usb_list(usb_dev_info_t *out, int max);           /* CAP_SYSINFO */
+const char *xhci_status(void);
+int  ps2_present(void);
+
+typedef struct {
+    int uefi; char loader[32]; char cpu[49];
+    fb_info_t fb; uint64_t ram;
+    int npci; pci_dev_t pci[PCI_MAX];
+    int nusb; usb_dev_info_t usb[USB_MAX_HID];
+    acpi_info_t acpi; int ps2; char xhci[64];
+} hw_snapshot_t;
+int sys_hw_snapshot(hw_snapshot_t *o);                     /* CAP_SYSINFO */
+int ksnprintf(char *buf, size_t n, const char *fmt, ...);

@@ -9,7 +9,8 @@ void fb_hw_init(void)
     const fb_info_t *m = mb2_fb();
     if (!m || !m->valid || !m->addr || m->bpp != 32) { fb_ok = 0; return; }
     fbi = *m; fb_ok = 1;
-    kprintf("[ukernel] framebuffer %ux%ux32 @0x%lx held for CAP_FB holders\n", fbi.width, fbi.height, (unsigned long)fbi.addr);
+    mm_map_mmio(fbi.addr, (size_t)fbi.pitch * fbi.height);   /* GOP fb may live above 4 GiB */
+    kprintf("[ukernel] framebuffer %ux%ux32 pitch %u @0x%lx R%u G%u B%u held for CAP_FB holders\n", fbi.width, fbi.height, fbi.pitch, (unsigned long)fbi.addr, fbi.red_shift, fbi.green_shift, fbi.blue_shift);
 }
 int fb_hw_ready(void) { return fb_ok; }
 const fb_info_t *fb_hw_info(void) { return &fbi; }
@@ -19,11 +20,13 @@ uint32_t *fb_map(void)
     return fb_ok ? (uint32_t *)(uintptr_t)fbi.addr : 0;
 }
 
+static int ps2_ok;
 #define RING 256
 static volatile uint16_t ring[RING];
 static volatile unsigned rr, rw;
 void ps2_irq(void)
 {
+    if (!ps2_ok) return;
     for (int i = 0; i < 8; i++) {
         uint8_t st = inb(0x64);
         if (!(st & 1)) break;
@@ -45,9 +48,18 @@ static int wait_out(void) { for (int i = 0; i < 100000; i++) if (inb(0x64) & 1) 
 static void ctl(uint8_t c) { wait_in(); outb(0x64, c); }
 static void dat(uint8_t d) { wait_in(); outb(0x60, d); }
 static void aux(uint8_t c) { ctl(0xD4); dat(c); if (!wait_out()) (void)inb(0x60); }
+int ps2_present(void) { return ps2_ok; }
 void ps2_init(void)
 {
+    ps2_ok = 0;
+    /* Modern UEFI machines often have no 8042: the status port floats to 0xFF. Probe with
+       bounded timeouts so we never hang, and fall back to USB HID (usbd) for input. */
+    if (inb(0x64) == 0xFF) { kprintf("[ukernel] PS/2: no 8042 controller (status 0xFF) - USB HID only\n"); return; }
     for (int i = 0; i < 256 && (inb(0x64) & 1); i++) (void)inb(0x60);
+    if (wait_in()) { kprintf("[ukernel] PS/2: controller input buffer stuck - skipping 8042\n"); return; }
+    ctl(0x20);
+    if (wait_out()) { kprintf("[ukernel] PS/2: no reply to config read - skipping 8042\n"); return; }
+    (void)inb(0x60);
     ctl(0xA8);
     ctl(0x20);
     if (!wait_out()) {
@@ -57,6 +69,21 @@ void ps2_init(void)
     }
     dat(0xF4); if (!wait_out()) (void)inb(0x60);
     aux(0xF6); aux(0xF4);
-    rr = rw = 0;
+    rr = rw = 0; ps2_ok = 1;
     kprintf("[ukernel] PS/2 controller up: kbd IRQ1 + aux IRQ12 -> raw ring (decode in inputd)\n");
+}
+
+int sys_hw_snapshot(hw_snapshot_t *o)
+{
+    if (!cap_check(CAP_SYSINFO, "hw_snapshot")) return -1;
+    memset(o, 0, sizeof(*o));
+    const bootinfo_t *bi = boot_info();
+    o->uefi = bi->uefi; kstrlcpy(o->loader, bi->loader, sizeof(o->loader));
+    cpuid_brand(o->cpu);
+    o->fb = fbi; o->ram = mem_total_usable();
+    o->npci = pci_count(); for (int i = 0; i < o->npci; i++) o->pci[i] = *pci_get(i);
+    o->nusb = sys_usb_list(o->usb, USB_MAX_HID);
+    o->acpi = *acpi_info(); o->ps2 = ps2_ok;
+    kstrlcpy(o->xhci, xhci_status(), sizeof(o->xhci));
+    return 0;
 }

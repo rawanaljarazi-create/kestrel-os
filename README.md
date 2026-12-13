@@ -3,12 +3,45 @@
 A from-scratch **x86_64 microkernel** operating system written in C (GCC + GAS),
 with an architecture inspired by HongMeng: a tiny kernel core plus isolated
 services that talk only over typed, capability-checked IPC. It boots through
-GRUB2 (Multiboot2) into a 1024x768x32 Liquid Glass desktop.
+GRUB2 (Multiboot2) into a Liquid Glass desktop at whatever resolution the
+firmware provides (UEFI GOP or BIOS VBE).
 
 This is not a Linux distribution.
 
-![KestrelOS 0.2.0 desktop](releases/kestrelos-0.2.0-desktop.png)
-![A notification dissolving into dust](releases/kestrelos-0.2.0-dust.png)
+![KestrelOS 0.3.0 on UEFI + Q35 + USB](releases/kestrelos-0.3.0-uefi-desktop.png)
+![A notification dissolving into dust](releases/kestrelos-0.3.0-dust.png)
+
+## 0.3.0 Modern Hardware
+
+- **Hybrid ISO**: one `grub-mkrescue` image with both El Torito BIOS (i386-pc)
+  and UEFI (x86_64-efi) boot entries. `grub.cfg` loads `all_video`/`efi_gop`/`efi_uga`
+  on UEFI and VBE on BIOS, with `gfxpayload=keep` so UEFI machines keep their
+  native GOP mode. The hidden menu (hold Esc) has 1024x768 and 1920x1080 entries.
+- **Boot platform**: Multiboot2 info request for the framebuffer, memory map, ACPI RSDP
+  and EFI system table. UEFI vs BIOS is detected from the EFI tags.
+- **Memory**: `mm_map_mmio()` adds 2 MiB identity-mapped, uncached pages on demand, so
+  framebuffers and PCI BARs anywhere (including above 4 GiB) never page-fault. OVMF, for example, puts the
+  xHCI BAR at 0xC000000000. The heap uses the largest usable region.
+- **Framebuffer**: width, height, pitch and RGB bit positions come from the Multiboot2 tag.
+  Non-XRGB layouts are repacked on blit, and window placement scales and clamps to the screen.
+- **PCI** (`src/kernel/pci.c`): a config-mechanism-1 bus scan with BAR sizing, shown by the `pci` terminal command.
+- **USB** (`src/kernel/xhci.c`, `usbd` service): an xHCI driver covering BIOS handoff, reset, DCBAA,
+  scratchpads and the command/event rings, which are polled. It enumerates root ports and configures HID
+  interrupt endpoints. Supported devices are boot-protocol keyboards (usb-kbd) and mice (usb-mouse), plus absolute
+  pointers whose HID report descriptor is parsed (usb-tablet, the UTM default). `inputd` turns
+  reports into MSG_KEY / MSG_MOUSE (absolute pixels for tablets) and handles key repeat. PS/2 stays as a
+  fallback and is skipped with bounded timeouts when no 8042 exists.
+- **ACPI** (`src/kernel/acpi.c`): RSDP -> RSDT/XSDT -> FADT (PM1a/PM1b, reset register), DSDT _S5, MADT.
+  Poweroff uses S5 and falls back to the QEMU/Bochs ports. Reboot tries the FADT reset register, then the 8042,
+  then 0xCF9, then a triple fault.
+- **Interrupts**: the LAPIC is set to virtual-wire mode and the IOAPIC pins are masked, so the 8259 + PIT behave the same
+  after UEFI and BIOS. Stray vectors 48-255 are ignored safely.
+- **Terminal**: new `hw`/`sysinfo`, `pci`, `usb` and `acpi` commands. `uname -a` reports the boot mode and resolution.
+- **Calculator**: the window is 32 px taller, so the `0 . =` row is no longer clipped.
+
+To verify, run `python3 tools/qemu_verify.py uefi|bios|virtio` (QMP-driven), or `make run-uefi` for a UTM-like profile.
+Limits: there's no USB hub support yet, and I2C-HID touchpads aren't supported.
+
 
 ## 0.2.0 Microkernel
 

@@ -1,4 +1,6 @@
-/* KestrelOS 0.2.0 — Multiboot2 header and 32-to-64-bit bootstrap */
+/* KestrelOS 0.3.0 — Multiboot2 header and 32-to-64-bit bootstrap.
+   Works identically when entered from GRUB BIOS (i386-pc) or GRUB UEFI (x86_64-efi):
+   GRUB always enters in 32-bit protected mode with paging off; nothing here touches BIOS. */
 
 .section .multiboot, "a"
 .align 8
@@ -8,7 +10,27 @@ mb2_header_start:
     .long mb2_header_end - mb2_header_start
     .long -(0xE85250D6 + 0 + (mb2_header_end - mb2_header_start))
 
-    /* Tag 5: request a 1024x768x32 linear framebuffer */
+    /* Tag 1: information request (optional): fb, mmap, ACPI old/new RSDP, EFI64 systab, loader */
+    .align 8
+    .short 1
+    .short 1
+    .long 8 + 4 * 6
+    .long 8
+    .long 6
+    .long 14
+    .long 15
+    .long 12
+    .long 2
+
+    /* Tag 4: console flags - we require a linear framebuffer (EGA text not supported) */
+    .align 8
+    .short 4
+    .short 0
+    .long 12
+    .long 2
+
+    /* Tag 5: preferred framebuffer 1024x768x32; GRUB may hand us any GOP/VBE mode
+       (gfxpayload=keep), the kernel reads the real geometry from the mb2 fb tag. */
     .align 8
     .short 5
     .short 0
@@ -28,13 +50,18 @@ mb2_header_end:
 .lcomm stack_space, 65536
 stack_top:
 
+.section .bss
 .align 4096
-.lcomm pml4, 4096
-.lcomm pdpt, 4096
-.lcomm pd0, 4096
-.lcomm pd1, 4096
-.lcomm pd2, 4096
-.lcomm pd3, 4096
+.global boot_pml4
+boot_pml4:
+pml4: .skip 4096
+.global boot_pdpt
+boot_pdpt:
+pdpt: .skip 4096
+pd0: .skip 4096
+pd1: .skip 4096
+pd2: .skip 4096
+pd3: .skip 4096
 
 .section .data
 .align 8

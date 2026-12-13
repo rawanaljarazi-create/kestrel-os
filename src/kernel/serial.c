@@ -31,11 +31,14 @@ void serial_puts(const char *s)
     while (*s) serial_putc(*s++);
 }
 
+static char *sn_buf; static size_t sn_len, sn_cap; static int sn_mode;
+static void out_c(char c) { if (sn_mode) { if (sn_len + 1 < sn_cap) sn_buf[sn_len++] = c; } else serial_putc(c); }
+static void out_s(const char *s) { while (*s) out_c(*s++); }
 static void fmt_out(const char *fmt, va_list ap)
 {
     while (*fmt) {
         if (*fmt != '%') {
-            serial_putc(*fmt++);
+            out_c(*fmt++);
             continue;
         }
         fmt++;
@@ -51,27 +54,27 @@ static void fmt_out(const char *fmt, va_list ap)
         char buf[32];
         switch (conv) {
         case '%':
-            serial_putc('%');
+            out_c('%');
             break;
         case 'c':
-            serial_putc((char)va_arg(ap, int));
+            out_c((char)va_arg(ap, int));
             break;
         case 's': {
             const char *s = va_arg(ap, const char *);
-            serial_puts(s ? s : "(null)");
+            out_s(s ? s : "(null)");
             break;
         }
         case 'd':
         case 'i': {
             int64_t v = longf ? va_arg(ap, long) : va_arg(ap, int);
             itoa_dec(v, buf, sizeof(buf));
-            serial_puts(buf);
+            out_s(buf);
             break;
         }
         case 'u': {
             uint64_t v = longf ? va_arg(ap, unsigned long) : va_arg(ap, unsigned);
             utoa_dec(v, buf, sizeof(buf));
-            serial_puts(buf);
+            out_s(buf);
             break;
         }
         case 'x':
@@ -79,18 +82,18 @@ static void fmt_out(const char *fmt, va_list ap)
             upper = (conv == 'X');
             uint64_t v = longf ? va_arg(ap, unsigned long) : va_arg(ap, unsigned);
             utoa_hex(v, buf, sizeof(buf), width, upper);
-            serial_puts(buf);
+            out_s(buf);
             break;
         }
         case 'p': {
-            serial_puts("0x");
+            out_s("0x");
             utoa_hex(va_arg(ap, unsigned long), buf, sizeof(buf), 16, 0);
-            serial_puts(buf);
+            out_s(buf);
             break;
         }
         default:
-            serial_putc('%');
-            if (conv) serial_putc(conv);
+            out_c('%');
+            if (conv) out_c(conv);
             break;
         }
     }
@@ -107,4 +110,15 @@ void kprintf(const char *fmt, ...)
     va_start(ap, fmt);
     fmt_out(fmt, ap);
     va_end(ap);
+}
+
+int ksnprintf(char *buf, size_t n, const char *fmt, ...)
+{
+    uint64_t fl; __asm__ volatile("pushfq; popq %0; cli" : "=r"(fl));
+    sn_buf = buf; sn_len = 0; sn_cap = n; sn_mode = 1;
+    va_list ap; va_start(ap, fmt); fmt_out(fmt, ap); va_end(ap);
+    if (n) buf[sn_len < n ? sn_len : n - 1] = 0;
+    sn_mode = 0;
+    if (fl & 0x200) cpu_sti();
+    return (int)sn_len;
 }

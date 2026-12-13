@@ -307,9 +307,9 @@ void gfx_panic_screen(const char *title, const char *msg)
 {
     if (!fb_hw_ready()) return;
     const fb_info_t *fi = fb_hw_info();
-    if (fi->pitch != fi->width * 4) return;
-    gfx_bind((uint32_t *)(uintptr_t)fi->addr, (int)fi->width, (int)fi->height);
-    g_fill(0, 0, g_w, g_h, 0x14090Bu, 255);
+    gfx_bind((uint32_t *)(uintptr_t)fi->addr, (int)(fi->pitch / 4), (int)fi->height);
+    g_clip_set(0, 0, (int)fi->width, (int)fi->height);
+    g_fill(0, 0, (int)fi->width, g_h, 0x14090Bu, 255);
     g_text(F_TITLE, 40, 40, title, 0xF0B0A8u, 255);
     g_text(F_UI, 40, 72, msg, 0xC8CDD6u, 255);
 }

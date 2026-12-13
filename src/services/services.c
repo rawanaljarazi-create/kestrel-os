@@ -58,7 +58,7 @@ void vfsd_main(void *arg)
 {
     (void)arg;
     int port = ipc_port_create("vfsd", CAP_VFS);
-    vf_put("readme.txt", "KestrelOS 0.2.0 - a HongMeng-inspired microkernel.\nEvery service talks over typed, capability-checked IPC.");
+    vf_put("readme.txt", "KestrelOS " KESTREL_VERSION " - a HongMeng-inspired microkernel.\nEvery service talks over typed, capability-checked IPC.");
     vf_put("notes.txt", "Notes live in vfsd and travel over IPC.\n\n- dust toasts: done\n- liquid glass: done\n");
     kprintf("[vfsd] online: in-memory store (readme.txt, notes.txt)\n");
     kprintf("[vfsd] capability self-test: requesting the framebuffer without CAP_FB...\n");
@@ -94,7 +94,7 @@ void appmgr_main(void *arg)
     kprintf("[appmgr] online: %d built-in apps registered\n", APP_COUNT);
     sched_sleep(90);
     ipc_msg_t w = { .type = MSG_NOTIFY_POST, .a = 520, .b = 0 };
-    kstrlcpy(w.text, "Welcome to KestrelOS 0.2.0\x1fMicrokernel online \x84 6 services over IPC", IPC_TEXT);
+    kstrlcpy(w.text, "Welcome to KestrelOS " KESTREL_VERSION "\x1fMicrokernel online \x84 7 services over IPC", IPC_TEXT);
     ipc_send(nd, &w);
     for (;;) {
         ipc_msg_t m, r;
@@ -118,6 +118,7 @@ void appmgr_main(void *arg)
 }
 
 static sysmon_snapshot_t snap;
+static hw_snapshot_t hws;
 static void sm_refresh(uint64_t *last_total, uint64_t *last_tick)
 {
     snap.ntasks = sys_task_snapshot(snap.t, MAX_TASKS);
@@ -146,19 +147,23 @@ void sysmond_main(void *arg)
             ipc_msg_t r; memset(&r, 0, sizeof(r));
             r.grant = &snap; r.grant_len = sizeof(snap);
             ipc_reply(&m, &r);
+        } else if (got == 1 && m.type == MSG_SYSMON_HW) {
+            ipc_msg_t r; memset(&r, 0, sizeof(r));
+            if (sys_hw_snapshot(&hws) == 0) { r.grant = &hws; r.grant_len = sizeof(hws); }
+            ipc_reply(&m, &r);
         }
         if (!health_done && now > 260) {
-            const char *svc[6] = { "inputd", "compositor", "notifyd", "vfsd", "appmgr", "sysmond" };
+            const char *svc[7] = { "inputd", "compositor", "notifyd", "vfsd", "appmgr", "usbd", "sysmond" };
             int up = 0;
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 7; i++) {
                 int ok = 0;
                 for (int k = 0; k < snap.ntasks; k++) if (!strcmp(snap.t[k].name, svc[i]) && snap.t[k].state != T_DEAD) ok = 1;
                 up += ok;
             }
-            kprintf("[sysmond] health check: %d/6 services up, %lu IPC msgs, %lu denied\n", up, (unsigned long)snap.ipc_total, (unsigned long)snap.ipc_denied);
+            kprintf("[sysmond] health check: %d/7 services up, %lu IPC msgs, %lu denied\n", up, (unsigned long)snap.ipc_total, (unsigned long)snap.ipc_denied);
             int nd = ipc_lookup("notifyd");
             ipc_msg_t n = { .type = MSG_NOTIFY_POST, .a = 1400, .b = 1 };
-            kstrlcpy(n.text, up == 6 ? "All services healthy\x1finputd \x84 compositor \x84 notifyd \x84 vfsd \x84 appmgr" : "Service degraded\x1fsee serial log", IPC_TEXT);
+            kstrlcpy(n.text, up == 7 ? "All services healthy\x1finputd \x84 usbd \x84 compositor \x84 notifyd \x84 vfsd" : "Service degraded\x1fsee serial log", IPC_TEXT);
             ipc_send(nd, &n);
             health_done = 1;
         }
